@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<meta name="theme-color" content="#14604f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Vehicle Log">
+<title>Vehicle Log</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+:root { --bg:#f3f5f4; --card:#fff; --text:#17211e; --muted:#55645f; --line:#d5ddda; --accent:#14604f; --on-accent:#fff; --warn:#8a5300; --warn-bg:#fff1d6; --bad:#a4262c; --bad-bg:#fde7e8; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#101614; --card:#19211f; --text:#e6eeeb; --muted:#9db0a9; --line:#2f3d39; --accent:#4fc3a6; --on-accent:#06231c; --warn:#ffcc75; --warn-bg:#3a2c10; --bad:#ff9ea2; --bad-bg:#3d1a1d; }
+}
+* { box-sizing:border-box; }
+body { margin:0; font:16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+header { padding:calc(12px + env(safe-area-inset-top)) 16px 10px; max-width:900px; margin:0 auto; }
+h1 { font-size:1.2rem; margin:0; }
+h2 { font-size:1.05rem; margin:20px 0 8px; }
+main { max-width:900px; margin:0 auto; padding:0 12px calc(96px + env(safe-area-inset-bottom)); }
+nav { position:fixed; left:0; right:0; bottom:0; display:flex; background:var(--card); border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+nav button { flex:1; min-width:0; min-height:56px; border:0; border-radius:0; background:none; color:var(--muted); font-size:.75rem; padding:4px 2px; }
+nav button[aria-current="page"] { color:var(--accent); font-weight:700; box-shadow:inset 0 3px 0 var(--accent); }
+button, input, select, textarea { font:inherit; color:inherit; }
+button { min-height:44px; padding:8px 16px; border-radius:10px; border:1px solid var(--line); background:var(--card); cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:600; }
+button.danger { color:var(--bad); }
+.wide { width:100%; }
+.row { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px; }
+@media (min-width:700px) { .grid { grid-template-columns:repeat(4, minmax(0,1fr)); } }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:10px; overflow-wrap:anywhere; }
+.grid .card { margin:0; }
+.label { font-size:.8rem; color:var(--muted); }
+.value { font-size:1.25rem; font-weight:700; }
+.sub { font-size:.85rem; color:var(--muted); }
+.head { display:flex; justify-content:space-between; gap:8px; font-weight:600; }
+.notice { border-radius:10px; padding:10px 12px; margin-bottom:10px; background:var(--warn-bg); color:var(--warn); }
+.notice.bad { background:var(--bad-bg); color:var(--bad); }
+table { width:100%; border-collapse:collapse; }
+td, th { padding:8px 4px; border-bottom:1px solid var(--line); text-align:right; }
+td:first-child, th:first-child { text-align:left; }
+svg { display:block; width:100%; height:auto; }
+svg text { fill:var(--muted); font-size:12px; }
+dialog { width:min(520px, calc(100vw - 24px)); max-height:90vh; overflow:auto; border:1px solid var(--line); border-radius:14px; padding:16px; background:var(--card); color:var(--text); }
+dialog::backdrop { background:rgba(0,0,0,.55); }
+.field { display:block; margin-bottom:12px; }
+.field span { display:block; font-size:.85rem; color:var(--muted); margin-bottom:4px; }
+.field input:not([type=checkbox]), .field select, .field textarea { width:100%; min-height:46px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); }
+.check { display:flex; align-items:center; gap:10px; min-height:44px; margin-bottom:8px; }
+.check input { width:22px; height:22px; }
+.error { color:var(--bad); margin:0 0 10px; }
+#toast { position:fixed; left:12px; right:12px; bottom:calc(72px + env(safe-area-inset-bottom)); max-width:500px; margin:0 auto; padding:12px; border-radius:10px; background:var(--text); color:var(--bg); text-align:center; }
+</style>
+</head>
+<body>
+<header><h1 id="title">Vehicle Log</h1><div class="sub" id="plate"></div></header>
+<main id="view"></main>
+<nav id="nav"></nav>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" hidden></div>
+<input type="file" id="file" accept=".json,application/json" hidden>
+
+<script>
+'use strict';
+
+/* ---------- Data ---------- */
+const KEY = 'vehicle-log-data';
+const SCHEMA = 1;
+const APP_ID = 'vehicle-log';
+const LISTS = ['fills', 'items', 'services', 'costs'];
+/* When the structure changes: raise SCHEMA and add MIGRATIONS[oldVersion] here. */
+const MIGRATIONS = {};
+
+function emptyData() {
+  return { schema: SCHEMA, settings: { vehicleName: '', plate: '', currency: '$', warnDays: 30, warnKm: 1000, lastBackup: null, updatedAt: 0 }, fills: [], items: [], services: [], costs: [] };
+}
+function migrate(d) {
+  if (!d || typeof d !== 'object' || !Number.isInteger(d.schema)) throw new Error('This is not Vehicle Log data.');
+  if (d.schema > SCHEMA) throw new Error('This data was made by a newer version of the app. Update the app first.');
+  while (d.schema < SCHEMA) { d = MIGRATIONS[d.schema](d); }
+  return d;
+}
+
+let data = emptyData();
+let loadError = '';
+function load() {
+  loadError = '';
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw === null) { data = emptyData(); return; }
+    data = checkData(migrate(JSON.parse(raw)));
+  } catch (e) {
+    data = emptyData();
+    loadError = e.message;
+  }
+}
+/* Applies a change to a copy, stores it, and only then makes it current. Throws if storing fails. */
+function commit(change) {
+  if (loadError) throw new Error('Saving is off because the stored data could not be read.');
+  const next = JSON.parse(JSON.stringify(data));
+  change(next);
+  try { localStorage.setItem(KEY, JSON.stringify(next)); }
+  catch (e) { throw new Error('Your phone would not save the data (storage may be full or blocked). What you typed is still here.'); }
+  data = next;
+}
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+
+/* ---------- Validation of stored and imported data ---------- */
+const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s;
+const isNum = n => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+const isText = s => typeof s === 'string';
+const orNull = f => v => v === null || f(v);
+const isBool = b => typeof b === 'boolean';
+const SHAPES = {
+  fills:    { date: isDate, odo: isNum, litres: n => isNum(n) && n > 0, cost: isNum, full: isBool, missed: isBool, notes: isText },
+  items:    { name: isText, dueDate: orNull(isDate), dueKm: orNull(isNum), repeatMonths: orNull(isNum), repeatKm: orNull(isNum), done: isBool },
+  services: { itemId: orNull(isText), name: isText, date: isDate, odo: isNum, cost: isNum, notes: isText },
+  costs:    { type: t => t === 'insurance' || t === 'roadtax', date: isDate, amount: isNum, start: orNull(isDate), end: orNull(isDate), notes: isText }
+};
+/* Returns a clean copy holding only known fields, or throws. */
+function checkData(d) {
+  const out = emptyData();
+  const s = d.settings;
+  if (!s || !isText(s.vehicleName) || !isText(s.plate) || !isText(s.currency) || !isNum(s.warnDays) || !isNum(s.warnKm) || !isNum(s.updatedAt) || !(s.lastBackup === null || isDate(s.lastBackup))) throw new Error('The settings are missing or damaged.');
+  for (const k of Object.keys(out.settings)) out.settings[k] = s[k];
+  for (const list of LISTS) {
+    if (!Array.isArray(d[list])) throw new Error('The "' + list + '" list is missing.');
+    const seen = new Set();
+    out[list] = d[list].map((r, i) => {
+      const bad = what => { throw new Error('Record ' + (i + 1) + ' in "' + list + '" has a bad or missing ' + what + '.'); };
+      if (!r || !isText(r.id) || !r.id || seen.has(r.id)) bad('ID');
+      if (!isNum(r.updatedAt)) bad('edit time');
+      seen.add(r.id);
+      const clean = { id: r.id, updatedAt: r.updatedAt };
+      for (const [field, ok] of Object.entries(SHAPES[list])) { if (!ok(r[field])) bad(field); clean[field] = r[field]; }
+      return clean;
+    });
+  }
+  return out;
+}
+
+/* ---------- Dates ---------- */
+const pad = n => String(n).padStart(2, '0');
+function today() { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+function addMonths(date, months) {
+  const [y, m, d] = date.split('-').map(Number);
+  const first = new Date(Date.UTC(y, m - 1 + months, 1));
+  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  first.setUTCDate(Math.min(d, last));
+  return first.toISOString().slice(0, 10);
+}
+
+/* ---------- Calculations ---------- */
+const byDate = (a, b) => a.date.localeCompare(b.date) || (a.odo || 0) - (b.odo || 0);
+const sum = (list, f) => list.reduce((t, x) => t + f(x), 0);
+
+/* Full-tank method. One interval for each pair of full fills with an unbroken chain between them. */
+function intervals(fills) {
+  const out = [];
+  let anchor = null, litres = 0, cost = 0;
+  for (const f of [...fills].sort(byDate)) {
+    if (f.missed) anchor = null;
+    if (anchor) { litres += f.litres; cost += f.cost; }
+    if (f.full) {
+      if (anchor && f.odo > anchor.odo) {
+        const distance = f.odo - anchor.odo;
+        out.push({ id: f.id, date: f.date, distance, litres, cost, per100: litres / distance * 100, kmPerL: distance / litres, costPerKm: cost / distance });
+      }
+      anchor = f; litres = 0; cost = 0;
+    }
+  }
+  return out;
+}
+function averages(list) {
+  const distance = sum(list, i => i.distance), litres = sum(list, i => i.litres), cost = sum(list, i => i.cost);
+  if (!distance || !litres) return null;
+  return { per100: litres / distance * 100, kmPerL: distance / litres, costPerKm: cost / distance };
+}
+const readings = d => [...d.fills, ...d.services];
+const currentKm = d => readings(d).length ? Math.max(...readings(d).map(r => r.odo)) : null;
+
+function yearSummary(d, year) {
+  const y = String(year), inYear = r => r.date.startsWith(y);
+  const fuel = sum(d.fills.filter(inYear), r => r.cost);
+  const service = sum(d.services.filter(inYear), r => r.cost);
+  const insurance = sum(d.costs.filter(r => inYear(r) && r.type === 'insurance'), r => r.amount);
+  const roadtax = sum(d.costs.filter(r => inYear(r) && r.type === 'roadtax'), r => r.amount);
+  const total = fuel + service + insurance + roadtax;
+  let distance = null;
+  const here = readings(d).filter(inYear).map(r => r.odo);
+  if (here.length) {
+    const before = readings(d).filter(r => r.date < y + '-01-01').map(r => r.odo);
+    const km = Math.max(...here) - (before.length ? Math.max(...before) : Math.min(...here));
+    if (km > 0) distance = km;
+  }
+  const eff = averages(intervals(d.fills).filter(inYear));
+  return { year: y, fuel, service, insurance, roadtax, total, distance, costPerKm: distance && total ? total / distance : null, eff };
+}
+function years(d) {
+  const set = new Set([...d.fills, ...d.services, ...d.costs].map(r => r.date.slice(0, 4)));
+  set.add(today().slice(0, 4));
+  return [...set].sort().reverse();
+}
+
+function itemStatus(item, d, now) {
+  if (item.done) return { level: 'done', parts: ['Completed'] };
+  const parts = [];
+  let level = 'ok';
+  const raise = l => { if (l === 'overdue' || level === 'ok') level = l; };
+  if (item.dueDate !== null) {
+    const days = daysBetween(now, item.dueDate);
+    if (days < 0) { raise('overdue'); parts.push(plural(-days, 'day') + ' past ' + item.dueDate); }
+    else { if (days <= d.settings.warnDays) raise('soon'); parts.push('due ' + item.dueDate + ' (' + (days ? 'in ' + plural(days, 'day') : 'today') + ')'); }
+  }
+  if (item.dueKm !== null) {
+    const km = currentKm(d);
+    if (km === null) parts.push('due at ' + fmtKm(item.dueKm));
+    else {
+      const left = item.dueKm - km;
+      if (left < 0) { raise('overdue'); parts.push(fmtKm(-left) + ' past ' + fmtKm(item.dueKm)); }
+      else { if (left <= d.settings.warnKm) raise('soon'); parts.push('due at ' + fmtKm(item.dueKm) + ' (' + fmtKm(left) + ' to go)'); }
+    }
+  }
+  return { level, parts };
+}
+function nextDue(item, date, odo) {
+  if (!item.repeatMonths && !item.repeatKm) return { done: true };
+  return { done: false, dueDate: item.repeatMonths ? addMonths(date, item.repeatMonths) : null, dueKm: item.repeatKm ? odo + item.repeatKm : null };
+}
+
+/* A reading must not contradict the fill-ups on earlier and later dates. */
+function odometerError(d, date, odo, id, isFill) {
+  for (const f of d.fills) {
+    if (f.id === id) continue;
+    const name = fmtKm(f.odo) + ' on ' + f.date;
+    if (f.date < date && (isFill ? odo <= f.odo : odo < f.odo)) return 'The odometer must be higher than the ' + name + ' fill-up, because that one is earlier.';
+    if (f.date > date && (isFill ? odo >= f.odo : odo > f.odo)) return 'The odometer must be lower than the ' + name + ' fill-up, because that one is later.';
+    if (isFill && f.date === date && f.odo === odo) return 'There is already a fill-up on ' + date + ' at ' + fmtKm(odo) + '.';
+  }
+  return '';
+}
+
+/* ---------- Formatting ---------- */
+const NONE = 'Not enough data yet';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (n, dp) => n.toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+const fmtKm = n => n.toLocaleString('en-US', { maximumFractionDigits: 1 }) + ' km';
+const money = (n, dp = 2) => data.settings.currency + fmt(n, dp);
+const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+const COST_NAMES = { insurance: 'Insurance', roadtax: 'Road tax' };
+
+/* ---------- Charts ---------- */
+function trendChart(list) {
+  if (!list.length) return '<div class="card sub">' + NONE + '. Two full-tank fill-ups are needed.</div>';
+  const shown = list.slice(-20);
+  const W = 340, H = 170, L = 38, R = 12, T = 12, B = 24;
+  const vals = shown.map(i => i.per100);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const margin = Math.max((hi - lo) * 0.15, 0.5);
+  lo = Math.max(0, lo - margin); hi += margin;
+  const x = i => shown.length === 1 ? (L + W - R) / 2 : L + i * (W - L - R) / (shown.length - 1);
+  const y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  const grid = [lo, (lo + hi) / 2, hi].map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v.toFixed(1)}</text>`).join('');
+  const line = shown.length > 1 ? `<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${shown.map((p, i) => x(i) + ',' + y(p.per100)).join(' ')}"/>` : '';
+  const dots = shown.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.per100)}" r="4" fill="var(--accent)"><title>${p.date}: ${fmt(p.per100, 2)} L/100 km</title></circle>`).join('');
+  const labels = shown.length > 1
+    ? `<text x="${L}" y="${H - 6}">${shown[0].date}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${shown[shown.length - 1].date}</text>`
+    : `<text x="${x(0)}" y="${H - 6}" text-anchor="middle">${shown[0].date}</text>`;
+  return `<div class="card"><div class="label">L/100 km (lower is better)</div><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Fuel efficiency trend">${grid}${line}${dots}${labels}</svg></div>`;
+}
+function barChart(s) {
+  const rows = [['Fuel', s.fuel], ['Servicing', s.service], ['Insurance', s.insurance], ['Road tax', s.roadtax]];
+  const max = Math.max(...rows.map(r => r[1]));
+  if (!max) return '';
+  return `<div class="card"><svg viewBox="0 0 340 ${rows.length * 34}" role="img" aria-label="Costs by category">${rows.map((r, i) =>
+    `<text x="0" y="${i * 34 + 21}">${r[0]}</text><rect x="72" y="${i * 34 + 8}" width="${r[1] / max * 170}" height="18" rx="4" fill="var(--accent)"/><text x="${78 + r[1] / max * 170}" y="${i * 34 + 21}">${esc(money(r[1]))}</text>`).join('')}</svg></div>`;
+}
+
+/* ---------- Screens ---------- */
+const TABS = [['home', 'Dashboard'], ['fuel', 'Fuel'], ['service', 'Service'], ['costs', 'Costs'], ['year', 'Yearly'], ['settings', 'Settings']];
+let tab = 'home';
+let year = today().slice(0, 4);
+const $ = sel => document.querySelector(sel);
+const card = (label, value, sub = '') => `<div class="card"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>`;
+const small = text => `<span class="sub">${text}</span>`;
+const actions = (kind, id, extra = '') => `<div class="row">${extra}<button data-act="edit-${kind}" data-id="${esc(id)}">Edit</button><button class="danger" data-act="del-${kind}" data-id="${esc(id)}">Delete</button></div>`;
+const notes = t => t ? `<div class="sub">${esc(t)}</div>` : '';
+
+function warnings() {
+  const now = today();
+  return data.items.map(i => ({ i, s: itemStatus(i, data, now) })).filter(w => w.s.level === 'soon' || w.s.level === 'overdue')
+    .sort((a, b) => (a.s.level === 'overdue' ? 0 : 1) - (b.s.level === 'overdue' ? 0 : 1))
+    .map(w => `<div class="notice ${w.s.level === 'overdue' ? 'bad' : ''}"><strong>${w.s.level === 'overdue' ? 'Overdue' : 'Due soon'}: ${esc(w.i.name)}</strong><br>${w.s.parts.join(' · ')}</div>`).join('');
+}
+function backupNotice() {
+  const last = data.settings.lastBackup;
+  if (!LISTS.some(l => data[l].length)) return '';
+  if (last && daysBetween(last, today()) <= 30) return '';
+  return `<div class="notice">${last ? 'Your last backup was more than 30 days ago.' : 'You have not made a backup yet.'} This phone holds the only copy of your records.<div class="row"><button data-act="backup">Back up now</button></div></div>`;
+}
+
+const SCREENS = {
+  home() {
+    const list = intervals(data.fills), avg = averages(list), km = currentKm(data), s = yearSummary(data, today().slice(0, 4));
+    return backupNotice() + warnings() + `<div class="grid">
+      ${card('Latest odometer', km === null ? small(NONE) : fmtKm(km))}
+      ${card('Average efficiency', avg ? fmt(avg.per100, 2) + ' L/100 km' : small(NONE), avg ? fmt(avg.kmPerL, 2) + ' km/L' : '')}
+      ${card('Fuel cost per km', avg ? esc(money(avg.costPerKm, 3)) : small(NONE), 'all time')}
+      ${card('Total cost per km ' + s.year, s.costPerKm === null ? small(NONE) : esc(money(s.costPerKm)), 'all costs')}
+      ${card('Spend in ' + s.year, esc(money(s.total)))}
+      ${card('Last backup', data.settings.lastBackup || 'Never')}
+    </div><h2>Fuel efficiency trend</h2>${trendChart(list)}`;
+  },
+  fuel() {
+    const calc = new Map(intervals(data.fills).map(i => [i.id, i]));
+    const rows = [...data.fills].sort(byDate).reverse().map(f => {
+      const c = calc.get(f.id);
+      return `<div class="card"><div class="head"><span>${f.date}</span><span>${esc(money(f.cost))}</span></div>
+        <div>${fmtKm(f.odo)} · ${fmt(f.litres, 2)} L · ${f.full ? 'full tank' : 'partial'}${f.missed ? ' · missed a previous fill' : ''}</div>
+        ${c ? `<div class="sub">${fmt(c.per100, 2)} L/100 km · ${fmt(c.kmPerL, 2)} km/L · ${esc(money(c.costPerKm, 3))}/km over ${fmtKm(c.distance)}</div>` : ''}
+        ${notes(f.notes)}${actions('fill', f.id)}</div>`;
+    }).join('');
+    return `<button class="primary wide" data-act="add-fill">Add fill-up</button><h2>Fill-ups</h2>${rows || '<p class="sub">No fill-ups yet.</p>'}`;
+  },
+  service() {
+    const now = today(), order = { overdue: 0, soon: 1, ok: 2, done: 3 };
+    const items = data.items.map(i => ({ i, s: itemStatus(i, data, now) })).sort((a, b) => order[a.s.level] - order[b.s.level]).map(({ i, s }) => {
+      const tag = { overdue: 'Overdue', soon: 'Due soon', ok: 'OK', done: 'Done' }[s.level];
+      const repeat = [i.repeatMonths ? plural(i.repeatMonths, 'month') : '', i.repeatKm ? fmtKm(i.repeatKm) : ''].filter(Boolean).join(' or ');
+      return `<div class="card"><div class="head"><span>${esc(i.name)}</span><span>${tag}</span></div><div class="sub">${s.parts.join(' · ')}${repeat ? '<br>Repeats every ' + repeat : ''}</div>
+        ${actions('item', i.id, i.done ? '' : `<button class="primary" data-act="done-item" data-id="${esc(i.id)}">Mark done</button>`)}</div>`;
+    }).join('');
+    const log = [...data.services].sort(byDate).reverse().map(r => `<div class="card"><div class="head"><span>${esc(r.name)}</span><span>${esc(money(r.cost))}</span></div>
+      <div class="sub">${r.date} · ${fmtKm(r.odo)}</div>${notes(r.notes)}${actions('service', r.id)}</div>`).join('');
+    return `<div class="row"><button class="primary" data-act="add-item">Add maintenance item</button><button data-act="add-service">Log a service</button></div>
+      <h2>Maintenance items</h2>${items || '<p class="sub">No items yet.</p>'}<h2>Completed services</h2>${log || '<p class="sub">No services logged yet.</p>'}`;
+  },
+  costs() {
+    const rows = [...data.costs].sort(byDate).reverse().map(c => `<div class="card"><div class="head"><span>${COST_NAMES[c.type]}</span><span>${esc(money(c.amount))}</span></div>
+      <div class="sub">Paid ${c.date}${c.start || c.end ? ' · covers ' + (c.start || '?') + ' to ' + (c.end || '?') : ''}</div>${notes(c.notes)}${actions('cost', c.id)}</div>`).join('');
+    return `<button class="primary wide" data-act="add-cost">Add insurance or road tax</button><h2>Payments</h2>${rows || '<p class="sub">No payments yet.</p>'}`;
+  },
+  year() {
+    const s = yearSummary(data, year);
+    const row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`;
+    return `<label class="field"><span>Year</span><select id="year">${years(data).map(y => `<option ${y === s.year ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
+      <div class="card"><table>${row('Fuel', esc(money(s.fuel)))}${row('Servicing', esc(money(s.service)))}${row('Insurance', esc(money(s.insurance)))}${row('Road tax', esc(money(s.roadtax)))}
+      ${row('<strong>Total</strong>', '<strong>' + esc(money(s.total)) + '</strong>')}${row('Distance driven', s.distance === null ? NONE : fmtKm(s.distance))}
+      ${row('Total cost per km', s.costPerKm === null ? NONE : esc(money(s.costPerKm)))}${row('Fuel efficiency', s.eff ? fmt(s.eff.per100, 2) + ' L/100 km<br>' + fmt(s.eff.kmPerL, 2) + ' km/L' : NONE)}</table></div>${barChart(s)}`;
+  },
+  settings() {
+    const s = data.settings;
+    const field = (label, name, value, mode) => `<label class="field"><span>${label}</span><input name="${name}" value="${esc(value)}" ${mode ? 'inputmode="' + mode + '"' : ''}></label>`;
+    return `<form id="settings" class="card" novalidate>${field('Vehicle name', 'vehicleName', s.vehicleName)}${field('Plate number', 'plate', s.plate)}${field('Currency symbol', 'currency', s.currency)}
+      ${field('Warn this many days before', 'warnDays', s.warnDays, 'numeric')}${field('Warn this many km before', 'warnKm', s.warnKm, 'numeric')}
+      <p class="error" hidden></p><button class="primary wide">Save settings</button></form>
+      <h2>Backup and restore</h2><div class="card"><div class="sub">Last backup: ${s.lastBackup || 'never'}</div>
+      <div class="row"><button class="primary" data-act="backup">Export full backup</button><button data-act="import">Import backup</button></div></div>
+      <h2>Export for analysis (CSV)</h2><div class="card"><div class="row"><button data-act="csv-all">All CSV files</button>
+      ${Object.keys(CSV).map(k => `<button data-act="csv" data-id="${k}">${CSV[k].label}</button>`).join('')}</div></div>
+      <h2>Delete</h2><div class="card"><button class="danger" data-act="wipe">Delete all data</button></div>`;
+  }
+};
+
+function render() {
+  $('#title').textContent = data.settings.vehicleName || 'Vehicle Log';
+  $('#plate').textContent = data.settings.plate;
+  $('#nav').innerHTML = TABS.map(([id, label]) => `<button data-tab="${id}" ${id === tab ? 'aria-current="page"' : ''}>${label}</button>`).join('');
+  $('#view').innerHTML = loadError
+    ? `<div class="notice bad"><strong>Your saved data could not be read.</strong><br>${esc(loadError)} Nothing has been changed or erased.</div>
+       <div class="row"><button data-act="raw">Download the stored data</button><button class="danger" data-act="reset">Erase and start again</button></div>`
+    : SCREENS[tab]();
+}
+
+/* ---------- Dialogs and forms ---------- */
+const dlg = $('#dlg');
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
+}
+/* buttons: [label, class, handler]. A handler that throws keeps the dialog open. */
+function ask(title, message, buttons) {
+  dlg.innerHTML = `<h2>${esc(title)}</h2><p>${esc(message)}</p><p class="error" hidden></p><div class="row">${buttons.map((b, i) => `<button class="${b[1]}" data-i="${i}">${esc(b[0])}</button>`).join('')}<button data-i="-1">Cancel</button></div>`;
+  dlg.querySelectorAll('button').forEach(el => el.onclick = () => {
+    const b = buttons[el.dataset.i];
+    try { if (b) b[2](); dlg.close(); render(); }
+    catch (e) { showError(dlg, e.message); }
+  });
+  dlg.showModal();
+}
+function showError(root, msg) { const p = root.querySelector('.error'); p.textContent = msg; p.hidden = false; p.scrollIntoView({ block: 'nearest' }); }
+
+function fieldHtml(f, value) {
+  if (f.type === 'check') return `<label class="check"><input type="checkbox" name="${f.name}" ${value ? 'checked' : ''}>${f.label}</label>`;
+  let input;
+  if (f.type === 'select') input = `<select name="${f.name}">${f.options.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  else if (f.type === 'notes') input = `<textarea name="${f.name}" rows="2">${esc(value ?? '')}</textarea>`;
+  else {
+    const type = f.type === 'date' ? 'type="date"' : 'type="text"';
+    const mode = f.type === 'int' ? 'inputmode="numeric"' : f.type === 'decimal' ? 'inputmode="decimal"' : '';
+    input = `<input ${type} ${mode} name="${f.name}" value="${esc(value ?? '')}" autocomplete="off">`;
+  }
+  return `<label class="field"><span>${f.label}${f.optional ? ' (optional)' : ''}</span>${input}</label>`;
+}
+function readField(f, form) {
+  const el = form.elements[f.name];
+  if (f.type === 'check') return el.checked;
+  const raw = el.value.trim();
+  if (f.type === 'notes') return raw;
+  if (!raw) { if (f.optional) return null; throw new Error('Please fill in "' + f.label + '".'); }
+  if (f.type === 'date') { if (!isDate(raw)) throw new Error('"' + f.label + '" is not a valid date.'); return raw; }
+  if (f.type === 'int' || f.type === 'decimal') {
+    if (!/^\d+(\.\d+)?$/.test(raw)) throw new Error('"' + f.label + '" must be a number, without commas or symbols, and not negative.');
+    const n = Number(raw);
+    if (f.type === 'int' && !Number.isInteger(n)) throw new Error('"' + f.label + '" must be a whole number.');
+    if (f.positive && n <= 0) throw new Error('"' + f.label + '" must be more than zero.');
+    return n;
+  }
+  return raw;
+}
+function openForm(title, fields, values, save) {
+  dlg.innerHTML = `<h2>${esc(title)}</h2><form novalidate>${fields.map(f => fieldHtml(f, values[f.name])).join('')}<p class="error" hidden></p>
+    <div class="row"><button class="primary">Save</button><button type="button" id="cancel">Cancel</button></div></form>`;
+  const form = dlg.querySelector('form');
+  dlg.querySelector('#cancel').onclick = () => dlg.close();
+  form.onsubmit = e => {
+    e.preventDefault();
+    try {
+      const out = {};
+      for (const f of fields) out[f.name] = readField(f, form);
+      save(out);
+      dlg.close(); render(); toast('Saved');
+    } catch (err) { showError(form, err.message); }
+  };
+  dlg.showModal();
+}
+
+/* Insert or update a record inside a copy of the data. */
+function put(d, list, record) {
+  record.updatedAt = Date.now();
+  const i = d[list].findIndex(r => r.id === record.id);
+  if (i < 0) d[list].push(record); else d[list][i] = record;
+}
+const find = (list, id) => data[list].find(r => r.id === id);
+const requireThat = (ok, msg) => { if (!ok) throw new Error(msg); };
+const notFuture = date => requireThat(date <= today(), 'The date cannot be in the future.');
+
+const FORMS = {
+  fill(old) {
+    openForm(old ? 'Edit fill-up' : 'Add fill-up', [
+      { name: 'date', label: 'Date', type: 'date' },
+      { name: 'odo', label: 'Odometer (km)', type: 'int' },
+      { name: 'litres', label: 'Litres', type: 'decimal', positive: true },
+      { name: 'cost', label: 'Total cost (' + esc(data.settings.currency) + ')', type: 'decimal' },
+      { name: 'full', label: 'Filled the tank to full', type: 'check' },
+      { name: 'missed', label: 'I missed a previous fill-up', type: 'check' },
+      { name: 'notes', label: 'Notes', type: 'notes', optional: true }
+    ], old || { date: today(), full: true }, v => {
+      notFuture(v.date);
+      const id = old ? old.id : newId();
+      const problem = odometerError(data, v.date, v.odo, id, true);
+      requireThat(!problem, problem);
+      commit(d => put(d, 'fills', { id, ...v }));
+    });
+  },
+  item(old) {
+    openForm(old ? 'Edit maintenance item' : 'Add maintenance item', [
+      { name: 'name', label: 'Name (for example, Engine oil)', type: 'text' },
+      { name: 'dueDate', label: 'Due date', type: 'date', optional: true },
+      { name: 'dueKm', label: 'Due mileage (km)', type: 'int', optional: true },
+      { name: 'repeatMonths', label: 'Repeat every (months)', type: 'int', optional: true, positive: true },
+      { name: 'repeatKm', label: 'Repeat every (km)', type: 'int', optional: true, positive: true }
+    ], old || {}, v => {
+      requireThat(v.dueDate !== null || v.dueKm !== null, 'Enter a due date, a due mileage, or both.');
+      commit(d => put(d, 'items', { id: old ? old.id : newId(), ...v, done: false }));
+    });
+  },
+  /* item is set when this completes a maintenance item. */
+  service(old, item) {
+    const fields = [
+      { name: 'name', label: 'What was done', type: 'text' },
+      { name: 'date', label: 'Date', type: 'date' },
+      { name: 'odo', label: 'Odometer (km)', type: 'int' },
+      { name: 'cost', label: 'Cost (' + esc(data.settings.currency) + ')', type: 'decimal' },
+      { name: 'notes', label: 'Notes', type: 'notes', optional: true }
+    ];
+    openForm(item ? 'Mark done: ' + item.name : old ? 'Edit service' : 'Log a service', fields, old || { date: today(), name: item ? item.name : '' }, v => {
+      notFuture(v.date);
+      const id = old ? old.id : newId();
+      const problem = odometerError(data, v.date, v.odo, id, false);
+      requireThat(!problem, problem);
+      commit(d => {
+        put(d, 'services', { id, itemId: old ? old.itemId : item ? item.id : null, ...v });
+        if (item) put(d, 'items', { ...item, ...nextDue(item, v.date, v.odo) });
+      });
+    });
+  },
+  cost(old) {
+    openForm(old ? 'Edit payment' : 'Add payment', [
+      { name: 'type', label: 'Type', type: 'select', options: Object.entries(COST_NAMES) },
+      { name: 'date', label: 'Date paid', type: 'date' },
+      { name: 'amount', label: 'Amount (' + esc(data.settings.currency) + ')', type: 'decimal', positive: true },
+      { name: 'start', label: 'Coverage start', type: 'date', optional: true },
+      { name: 'end', label: 'Coverage end', type: 'date', optional: true },
+      { name: 'notes', label: 'Notes', type: 'notes', optional: true }
+    ], old || { type: 'insurance', date: today() }, v => {
+      notFuture(v.date);
+      requireThat(!v.start || !v.end || v.end >= v.start, 'Coverage end must be on or after coverage start.');
+      commit(d => put(d, 'costs', { id: old ? old.id : newId(), ...v }));
+    });
+  }
+};
+
+function confirmDelete(list, id, what) {
+  ask('Delete this ' + what + '?', 'This cannot be undone.' + (list === 'services' ? ' A maintenance item keeps its current next due date; edit the item if that needs changing.' : ''),
+    [['Delete', 'danger', () => commit(d => { d[list] = d[list].filter(r => r.id !== id); })]]);
+}
+
+/* ---------- Export ---------- */
+const round = (n, dp) => n === null || n === undefined ? '' : Number(n.toFixed(dp));
+function csvCell(v) {
+  if (typeof v === 'number') return String(v);
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+const toCsv = rows => '﻿' + rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+const yesNo = b => b ? 'yes' : 'no';
+const CSV = {
+  fillups: { label: 'Fill-ups', rows(d) {
+    const calc = new Map(intervals(d.fills).map(i => [i.id, i]));
+    return [['date', 'odometer_km', 'litres', 'cost', 'full_tank', 'missed_previous', 'interval_distance_km', 'interval_litres', 'l_per_100km', 'km_per_l', 'fuel_cost_per_km', 'notes'],
+      ...[...d.fills].sort(byDate).map(f => { const c = calc.get(f.id); return [f.date, f.odo, f.litres, f.cost, yesNo(f.full), yesNo(f.missed),
+        ...(c ? [round(c.distance, 1), round(c.litres, 3), round(c.per100, 2), round(c.kmPerL, 2), round(c.costPerKm, 4)] : ['', '', '', '', '']), f.notes]; })];
+  } },
+  services: { label: 'Services', rows(d) {
+    return [['date', 'odometer_km', 'description', 'cost', 'notes'], ...[...d.services].sort(byDate).map(r => [r.date, r.odo, r.name, r.cost, r.notes])];
+  } },
+  items: { label: 'Maintenance items', rows(d) {
+    return [['name', 'due_date', 'due_km', 'repeat_months', 'repeat_km', 'status'],
+      ...d.items.map(i => [i.name, i.dueDate, i.dueKm ?? '', i.repeatMonths ?? '', i.repeatKm ?? '', itemStatus(i, d, today()).level])];
+  } },
+  costs: { label: 'Other costs', rows(d) {
+    return [['date_paid', 'type', 'amount', 'coverage_start', 'coverage_end', 'notes'], ...[...d.costs].sort(byDate).map(c => [c.date, COST_NAMES[c.type], c.amount, c.start, c.end, c.notes])];
+  } },
+  yearly: { label: 'Yearly summary', rows(d) {
+    return [['year', 'fuel', 'servicing', 'insurance', 'road_tax', 'total', 'distance_km', 'total_cost_per_km', 'l_per_100km', 'km_per_l', 'fuel_cost_per_km'],
+      ...years(d).reverse().map(y => { const s = yearSummary(d, y); return [s.year, round(s.fuel, 2), round(s.service, 2), round(s.insurance, 2), round(s.roadtax, 2), round(s.total, 2),
+        round(s.distance, 1), round(s.costPerKm, 4), round(s.eff && s.eff.per100, 2), round(s.eff && s.eff.kmPerL, 2), round(s.eff && s.eff.costPerKm, 4)]; })];
+  } }
+};
+
+function download(files) {
+  files.forEach((file, i) => setTimeout(() => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file);
+    a.download = file.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  }, i * 300));
+}
+/* Share sheet where the browser accepts these files, otherwise download. Resolves false if cancelled. */
+async function send(files) {
+  const touch = matchMedia('(pointer: coarse)').matches;
+  if (touch && navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files }); return true; }
+    catch (e) { if (e.name === 'AbortError') return false; }
+  }
+  download(files);
+  return true;
+}
+const csvFile = (d, key) => new File([toCsv(CSV[key].rows(d))], 'vehicle-' + key + '-' + today() + '.csv', { type: 'text/csv' });
+const backupText = d => JSON.stringify({ app: APP_ID, exportedAt: new Date().toISOString(), ...d }, null, 2);
+async function backup() {
+  const file = new File([backupText(data)], 'vehicle-log-backup-' + today() + '.json', { type: 'application/json' });
+  if (!await send([file])) return;
+  try { commit(d => { d.settings.lastBackup = today(); }); render(); toast('Backup exported. Check that the file arrived.'); }
+  catch (e) { toast(e.message); }
+}
+
+/* ---------- Import ---------- */
+function parseBackup(text) {
+  let raw;
+  try { raw = JSON.parse(text.replace(/^﻿/, '')); }
+  catch (e) { throw new Error('This file is not a readable backup. Choose the .json backup file.'); }
+  if (!raw || raw.app !== APP_ID) throw new Error('This file is not a Vehicle Log backup.');
+  return checkData(migrate(raw));
+}
+/* Matches by ID and keeps the most recently edited version. Never removes records. */
+function mergeData(mine, theirs) {
+  const out = JSON.parse(JSON.stringify(mine));
+  for (const list of LISTS) {
+    const map = new Map(out[list].map(r => [r.id, r]));
+    for (const r of theirs[list]) if (!map.has(r.id) || r.updatedAt > map.get(r.id).updatedAt) map.set(r.id, r);
+    out[list] = [...map.values()];
+  }
+  if (theirs.settings.updatedAt > out.settings.updatedAt) out.settings = { ...theirs.settings, lastBackup: out.settings.lastBackup };
+  return out;
+}
+const countText = d => [plural(d.fills.length, 'fill-up'), plural(d.items.length, 'maintenance item'), plural(d.services.length, 'service'), plural(d.costs.length, 'payment')].join(', ');
+function offerImport(text) {
+  let incoming;
+  try { incoming = parseBackup(text); }
+  catch (e) { ask('Import failed', e.message + ' Your data has not been changed.', []); return; }
+  const apply = next => commit(d => { for (const k of ['settings', ...LISTS]) d[k] = next[k]; });
+  ask('Import backup', 'The file holds ' + countText(incoming) + '. You now have ' + countText(data) + '. Replace removes your current records. Merge adds new records and keeps the newest copy of matching ones.', [
+    ['Merge', 'primary', () => { apply(mergeData(data, incoming)); toast('Backup merged'); }],
+    ['Replace', 'danger', () => { apply(incoming); toast('Data replaced'); }]
+  ]);
+}
+
+/* ---------- Events ---------- */
+const ACTIONS = {
+  'add-fill': () => FORMS.fill(), 'edit-fill': id => FORMS.fill(find('fills', id)), 'del-fill': id => confirmDelete('fills', id, 'fill-up'),
+  'add-item': () => FORMS.item(), 'edit-item': id => FORMS.item(find('items', id)), 'del-item': id => confirmDelete('items', id, 'maintenance item'),
+  'done-item': id => FORMS.service(null, find('items', id)),
+  'add-service': () => FORMS.service(), 'edit-service': id => FORMS.service(find('services', id)), 'del-service': id => confirmDelete('services', id, 'service'),
+  'add-cost': () => FORMS.cost(), 'edit-cost': id => FORMS.cost(find('costs', id)), 'del-cost': id => confirmDelete('costs', id, 'payment'),
+  backup,
+  import: () => $('#file').click(),
+  csv: id => send([csvFile(data, id)]),
+  'csv-all': () => send(Object.keys(CSV).map(k => csvFile(data, k))),
+  wipe: () => ask('Delete all data?', 'Every record and setting on this phone will be erased. This cannot be undone. Export a backup first if you may want it again.',
+    [['Delete everything', 'danger', () => { commit(d => Object.assign(d, emptyData())); }]]),
+  raw: () => download([new File([localStorage.getItem(KEY) || ''], 'vehicle-log-damaged-data.json', { type: 'application/json' })]),
+  reset: () => ask('Erase the unreadable data?', 'This cannot be undone. Download it first.',
+    [['Erase', 'danger', () => { localStorage.removeItem(KEY); load(); }]])
+};
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-tab]');
+  if (t) { tab = t.dataset.tab; render(); scrollTo(0, 0); return; }
+  const a = e.target.closest('[data-act]');
+  if (a) ACTIONS[a.dataset.act](a.dataset.id);
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'year') { year = e.target.value; render(); }
+});
+document.addEventListener('submit', e => {
+  if (e.target.id !== 'settings') return;
+  e.preventDefault();
+  const form = e.target;
+  try {
+    const next = {
+      vehicleName: form.elements.vehicleName.value.trim(),
+      plate: form.elements.plate.value.trim(),
+      currency: form.elements.currency.value.trim(),
+      warnDays: readField({ name: 'warnDays', label: 'Warn this many days before', type: 'int' }, form),
+      warnKm: readField({ name: 'warnKm', label: 'Warn this many km before', type: 'int' }, form)
+    };
+    commit(d => Object.assign(d.settings, next, { updatedAt: Date.now() }));
+    render(); toast('Settings saved');
+  } catch (err) { showError(form, err.message); }
+});
+$('#file').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try { offerImport(await file.text()); }
+  catch (err) { ask('Import failed', 'The file could not be read. Your data has not been changed.', []); }
+});
+/* Keep a second open tab from overwriting newer data. */
+addEventListener('storage', e => { if (e.key === KEY || e.key === null) { load(); render(); } });
+/* Refresh the date-based warnings when the app is brought back to the front. */
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !dlg.open && tab !== 'settings') render(); });
+
+load();
+render();
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
